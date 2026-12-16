@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+
+wallpaperDir="$HOME/Pictures/wallpapers"
+currentWallpaper="$HOME/Pictures/wallpapers/.current"
+
+menu() {
+    fuzzel --dmenu --lines 15 --width 25 "$@"
+}
+
+set_wallpaper() {
+    swaybg -i "$currentWallpaper" -m fill & disown
+    sleep 0.1
+    pkill --oldest swaybg
+}
+# Check if wallpaper dir exists
+if [ ! -d "$wallpaperDir" ]; then
+    mkdir -p "$wallpaperDir"
+fi
+
+# Handle direct path argument: set_wall <path>
+if [ "$1" = "set_wall" ]; then
+    if [ -z "$2" ]; then
+        notify-send --urgency=critical "Wallpaper" "No image path provided"
+        exit 1
+    fi
+    if [ ! -f "$2" ]; then
+        notify-send --urgency=critical "Wallpaper" "File not found: $2"
+        exit 1
+    fi
+    cp "$2" "$currentWallpaper"
+    set_wallpaper
+    exit 0
+fi
+
+if [ "$1" = "--reload" ]; then
+    option="Reload"
+elif [ "$1" = "--random" ]; then
+    option="Random"
+elif [ "$1" = "--preview" ]; then
+    option="Preview"
+else
+    wallpaperList=$(find "$wallpaperDir" -maxdepth 1 -type f -not -name '.*' -not -name 'README.md' | sort | sed "s|$wallpaperDir/||")
+    option=$(printf "Preview\nRandom\nReload\n${wallpaperList}" | menu --lines 15 --prompt "Wallpaper: ")
+fi
+
+case $option in
+    "")
+        exit
+        ;;
+    "Random")
+        newWp=$(find "$wallpaperDir" -maxdepth 1 -type f -not -name '.*' | shuf -n 1)
+        ;;
+    "Reload")
+        set_wallpaper
+        exit
+        ;;
+    "Preview")
+        mapfile -t fileList < <(find "$wallpaperDir" -maxdepth 1 -type f -not -name '.*' -not -name 'README.md' | sort)
+        newWp=$(swayimg -c ~/.config/swayimg/wallpicker.lua --appid="wallpicker" "${fileList[@]}")
+        ;;
+    *)
+        newWp="$wallpaperDir/$option"
+        ;;
+esac
+
+if [ -z "$newWp" ]; then
+    exit 0
+else
+    cp "$newWp" "$currentWallpaper"
+    set_wallpaper
+fi
+
+exit 0

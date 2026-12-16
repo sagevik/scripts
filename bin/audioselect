@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+
+font="Hack:style=Bold:size=20"
+
+menu() {
+    fuzzel --dmenu --lines 5 --font "$font" "$@"
+}
+
+restart_audio_servers() {
+    notify-send --icon=notification-audio-volume-high "Audio Settings" "Restarting audio servers..."
+    systemctl --user restart pipewire pipewire-pulse wireplumber
+
+    sleep 0.5  # let the old instance die first
+
+    timeout=15
+    elapsed=0
+    while ! pactl info &>/dev/null; do
+        sleep 0.5
+        elapsed=$((elapsed + 1))
+        if [ "$elapsed" -ge "$((timeout * 2))" ]; then
+            notify-send --icon=dialog-error "Audio Settings" "Audio server failed to restart after ${timeout}s"
+            return 1
+        fi
+    done
+
+    notify-send --icon=notification-audio-volume-high "Audio Settings" "Audio server is back up"
+    return 0
+}
+
+# Create an associative array
+declare -A sinks
+
+# Get the list of sinks and their descriptions
+sink_info=$(pactl list sinks)
+
+# Get the current default sink
+current_sink=$(pactl info | grep "Default Sink" | cut -d' ' -f3-)
+
+# Retrieve the names and descriptions using sed
+names=$(echo "$sink_info" | sed -n 's/.*Name: \(.*\)/\1/p')
+descriptions=$(echo "$sink_info" | sed -n 's/.*Description: \(.*\)/\1/p')
+
+# Populate the associative array
+IFS=$'\n' read -r -d '' -a names_arr <<<"$names"
+IFS=$'\n' read -r -d '' -a descriptions_arr <<<"$descriptions"
+
+# Count the number of sinks
+num_sinks=${#descriptions_arr[@]}
+
+# Build descriptions string with * in front of current sink
+descriptions_output=""
+for ((i = 0; i < ${#descriptions_arr[@]}; i++)); do
+    sinks["${descriptions_arr[$i]}"]="${names_arr[$i]}"
+    if [ "${names_arr[$i]}" = "$current_sink" ]; then
+        descriptions_output="${descriptions_output}* ${descriptions_arr[$i]}\n"
+    else
+        descriptions_output="${descriptions_output}${descriptions_arr[$i]}\n"
+    fi
+done
+descriptions_output="${descriptions_output}Manual\nRestart audio server"
+
+cmd='menu --lines $((num_sinks + 2)) --prompt "Select Default Audio: "'
+
+# Remove leading * and space from selected description
+description=$(echo -e "$descriptions_output" | eval "$cmd" | sed 's/^\* //')
+
+if [ -n "${description}" ]; then
+    if [ "$description" = "Manual" ]; then
+        pavucontrol &
+        notify-send --icon=notification-audio-volume-high "Audio Settings" "Opening pavucontrol"
+    elif [ "$description" = "Restart audio server" ]; then
+        restart_audio_servers
+    else
+        pactl set-default-sink "${sinks[${description}]}" &&
+        notify-send --icon=notification-audio-volume-high "Default Audio Card" "${description}" ||
+        notify-send --icon=dialog-error "Couldn't set default audio sink!"
+    fi
+else
+    echo "No sink selected. Default audio sink unchanged."
+fi

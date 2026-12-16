@@ -1,0 +1,5 @@
+#!/bin/sh
+# Restart the quickshell bar (detached, so closing the terminal keeps it).
+pkill -x qs
+sleep 0.3
+setsid -f qs -c bar >/dev/null 2>&1

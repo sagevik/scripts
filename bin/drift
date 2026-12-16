@@ -1,0 +1,11 @@
+#!/bin/sh
+
+SCRIPT_NAME=$(basename "$0")
+DRIFT="$HOME/.cargo/bin/drift"
+
+# Not attached to a terminal (e.g. launched from mango-menu): re-exec inside foot
+if [ ! -t 1 ]; then
+    exec foot --app-id "$SCRIPT_NAME" --title "$SCRIPT_NAME" "$0" "$@"
+fi
+
+exec "$DRIFT" "$@"

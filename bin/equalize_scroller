@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# mangowm scroller helper for the active tag:
+#   exactly 2 windows -> float both, 1/3 monitor width each, meeting at center
+#   anything else     -> re-tile windows this script floated, equal proportions
+#
+# Usage: script [ignored] [monitor]   (monitor defaults to the active one)
+set -u
+
+ACTIVEMON="${2:-}"
+CENTER_GAP=0   # px between the two centered windows; 0 = edges touch
+STATE_DIR="${XDG_RUNTIME_DIR:-/tmp}/mango-scroller-fit"
+mkdir -p "$STATE_DIR"
+
+if [ -z "$ACTIVEMON" ]; then
+    ACTIVEMON=$(mmsg get all-monitors | jq -r '.monitors[] | select(.active == true) | .name')
+fi
+ACTIVETAG=$(mmsg get tags "$ACTIVEMON" | jq -r '.tags[] | select(.is_active == true) | .index' | head -n1)
+if [ -z "$ACTIVEMON" ] || [ -z "$ACTIVETAG" ]; then
+    echo "no active monitor/tag" >&2
+    exit 1
+fi
+
+# Windows this script floated earlier on this monitor+tag. Only these are
+# ever un-floated, so floats you made by hand are left alone.
+STATE_FILE="$STATE_DIR/${ACTIVEMON}_${ACTIVETAG}"
+
+VALUES="1=1
+2=0.498
+3=0.332
+4=0.248
+5=0.197
+6=0.165
+7=0.141
+8=0.123
+9=0.109
+10=0.098"
+
+echo "active monitor is $ACTIVEMON, active tag is $ACTIVETAG"
+
+load_managed() {
+    MANAGED=$(jq -c 'if type == "array" then . else [] end' "$STATE_FILE" 2>/dev/null || echo '[]')
+    [ -n "$MANAGED" ] || MANAGED='[]'
+}
+
+# Visible candidates on the tag: tiled windows + floats owned by this script.
+# Sorted by x so left/right order is preserved.
+load_clients() {
+    CLIENTS=$(mmsg get all-clients | jq -c \
+        --argjson tag "$ACTIVETAG" --arg mon "$ACTIVEMON" --argjson managed "$MANAGED" '
+        [ .clients[]
+          | select(.monitor == $mon and any(.tags[]; . == $tag))
+          | select((.is_minimized | not) and (.is_scratchpad | not) and (.is_namedscratchpad | not))
+          | select((.is_floating | not) or (.id as $i | any($managed[]; . == $i)))
+        ] | sort_by(.x)')
+}
+
+restore_focus() {
+    [ -n "$1" ] && [ "$1" != "null" ] && mmsg dispatch focusid client,"$1" >/dev/null
+}
+
+center_pair() {
+    local mon mx mw y h w cx gl gr ids i id floating x
+    mon=$(mmsg get monitor "$ACTIVEMON")
+    mx=$(jq -r '.x | floor' <<<"$mon")
+    mw=$(jq -r '.width | floor' <<<"$mon")
+
+    # Vertical extent: take it from a tiled window (already respects bar and
+    # outer gaps). If both are already floating (re-run), keep their current y/h.
+    y=$(jq -r '(map(select(.is_floating | not)) + .)[0].y | floor' <<<"$CLIENTS")
+    h=$(jq -r '(map(select(.is_floating | not)) + .)[0].height | floor' <<<"$CLIENTS")
+
+    w=$(( mw / 3 ))
+    cx=$(( mx + mw / 2 ))
+    gl=$(( CENTER_GAP / 2 ))
+    gr=$(( CENTER_GAP - gl ))
+
+    ids=$(jq -r '.[].id' <<<"$CLIENTS")
+    i=0
+    for id in $ids; do
+        floating=$(jq -r --argjson id "$id" '.[] | select(.id == $id) | .is_floating' <<<"$CLIENTS")
+        if [ "$floating" != "true" ]; then
+            mmsg dispatch togglefloating client,"$id" >/dev/null
+        fi
+        if [ "$i" -eq 0 ]; then x=$(( cx - gl - w )); else x=$(( cx + gr )); fi
+        # Unsigned args are absolute: size first, then position (layout coords).
+        mmsg dispatch resizewin,"$w","$h" client,"$id" >/dev/null
+        mmsg dispatch movewin,"$x","$y" client,"$id" >/dev/null
+        echo "client $id -> floating ${w}x${h}+${x}+${y}"
+        i=$(( i + 1 ))
+    done
+
+    jq -c '[.[].id]' <<<"$CLIENTS" > "$STATE_FILE"
+}
+
+retile_and_fit() {
+    local id cols expected
+
+    # Un-float everything this script floated that is still on the tag.
+    for id in $(jq -r '.[] | select(.is_floating) | .id' <<<"$CLIENTS"); do
+        mmsg dispatch togglefloating client,"$id" >/dev/null
+        echo "client $id -> tiled"
+    done
+    rm -f "$STATE_FILE"
+    MANAGED='[]'
+
+    # Geometry changed; re-read. Columns = distinct x of tiled windows
+    # (vertically stacked windows share a column).
+    load_clients
+    cols=$(jq -r '[.[].x] | unique | length' <<<"$CLIENTS")
+    [ "$cols" -gt 0 ] || return 0
+
+    expected=$(echo "$VALUES" | grep -e "^$cols=" | cut -d= -f2)
+    [ -n "$expected" ] || expected=$(awk -v n="$cols" 'BEGIN { printf "%.3f", 1 / n - 0.002 }')
+    echo "columns=$cols proportion=$expected"
+
+    for id in $(jq -r '.[].id' <<<"$CLIENTS"); do
+        mmsg dispatch set_proportion,"$expected" client,"$id" >/dev/null
+    done
+
+    # Walk focus across all windows so the scroller re-lays out, then restore.
+    for id in $(jq -r '.[].id' <<<"$CLIENTS"); do
+        mmsg dispatch focusid client,"$id" >/dev/null
+    done
+}
+
+FOCUSED=$(mmsg get focusing-client | jq -r '.id')
+load_managed
+load_clients
+COUNT=$(jq 'length' <<<"$CLIENTS")
+echo "eligible windows: $COUNT"
+
+if [ "$COUNT" -eq 2 ]; then
+    center_pair
+else
+    retile_and_fit
+fi
+restore_focus "$FOCUSED"
+
+mmsg dispatch setkeymode,default

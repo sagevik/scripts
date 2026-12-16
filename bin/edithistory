@@ -1,0 +1,43 @@
+#!/usr/bin/env zsh
+
+# Same file as .zshrc: $XDG_STATE_HOME/zsh/history
+HISTFILE="${HISTFILE:-${XDG_STATE_HOME:-$HOME/.local/state}/zsh/history}"
+
+if [[ ! -f "$HISTFILE" ]]; then
+  echo "History file not found: $HISTFILE"
+  exit 1
+fi
+
+if ! command -v fzf &>/dev/null; then
+  echo "fzf is not installed"
+  exit 1
+fi
+
+# Strip zsh extended history timestamps, deduplicate, number entries, newest at bottom
+selected=$(grep -v '^#' "$HISTFILE" \
+  | sed 's/^: [0-9]*:[0-9]*;//' \
+  | awk '!seen[$0]++' \
+  | nl -ba -nrz -w4 \
+  | fzf --prompt="Delete from history > " \
+        --height=40% \
+        --no-sort \
+        --tac \
+        --scheme=history \
+  | sed 's/^[[:space:]]*[0-9]*[[:space:]]*//')  # strip the line number before returning
+
+if [[ -z "$selected" ]]; then
+  echo "No selection made."
+  exit 0
+fi
+
+# Escape special characters for use in sed
+escaped=$(printf '%s\n' "$selected" | sed 's/[[\.*^$()+?{|]/\\&/g')
+
+# Delete matching lines (both raw and extended-history format)
+sed -i -E "/^: [0-9]+:[0-9]+;${escaped}$/d;/^${escaped}$/d" "$HISTFILE"
+
+echo "Deleted: $selected"
+
+# Also remove all occurrences of the edithistory command itself
+sed -i -E "/^: [0-9]+:[0-9]+;edithistory$/d;/^edithistory$/d" "$HISTFILE"
+

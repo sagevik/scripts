@@ -1,0 +1,50 @@
+#!/bin/sh
+# Usage: webcam [WIDTH]
+WIDTH="${1:-480}"
+HEIGHT=$(( (WIDTH * 3 + 2) / 4 ))
+
+font="Hack:style=Bold:size=20"
+
+menu() {
+    fuzzel --dmenu --lines 5 --font "$font" "$@"
+}
+
+# Print "Card type  [/dev/videoN]" for each node that can stream.
+list_cams() {
+    for dev in /dev/video*; do
+        [ -c "$dev" ] || continue
+        info=$(v4l2-ctl -d "$dev" --info 2>/dev/null) || continue
+
+        # The node itself must support Video Capture (skips metadata nodes)
+        printf '%s\n' "$info" |
+            awk '/Device Caps/ {f=1; next} f && /^\t\t/ {print; next} f {exit}' |
+            grep -q 'Video Capture' || continue
+
+        # It must offer a colour format (skips IR cameras, which are GREY only)
+        v4l2-ctl -d "$dev" --list-formats 2>/dev/null |
+            grep -qE "'(YUYV|MJPG|H264|NV12)'" || continue
+
+        card=$(printf '%s\n' "$info" | sed -n 's/^[[:space:]]*Card type[[:space:]]*: //p')
+        printf '%s  [%s]\n' "${card:-unknown}" "$dev"
+    done
+}
+
+command -v v4l2-ctl >/dev/null || { notify-send "Webcam" "v4l2-ctl missing (arch-setup-apps media-tools)"; exit 0; }
+CAMS=$(list_cams)
+[ -n "$CAMS" ] || { echo "No usable cameras found" >&2; exit 1; }
+
+# Only show the menu if there is more than one camera
+if [ "$(printf '%s\n' "$CAMS" | wc -l)" -eq 1 ]; then
+    CHOICE=$CAMS
+else
+    CHOICE=$(printf '%s\n' "$CAMS" | menu --lines 10 --prompt "Camera: ") || exit 0
+fi
+
+DEV=$(printf '%s\n' "$CHOICE" | sed -n 's/.*\[\(\/dev\/video[0-9]*\)\]$/\1/p')
+NAME=$(printf '%s\n' "$CHOICE" | sed 's/  \[\/dev\/video[0-9]*\]$//')
+[ -c "$DEV" ] || exit 1
+
+exec ffplay -fflags nobuffer -avioflags direct \
+    -window_title "$NAME" \
+    -x "$WIDTH" -y "$HEIGHT" -i "$DEV"
+

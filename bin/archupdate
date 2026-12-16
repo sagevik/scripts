@@ -1,0 +1,4 @@
+#!/bin/sh
+# archupdate: the update logic lives in arch-setup-update (snapper/snap-pac
+# snapshots, AUR, DKMS check, reboot notice). Kept so old keybinds still work.
+exec arch-setup-update "$@"

@@ -1,0 +1,46 @@
+#!/bin/sh
+
+SCRIPT_NAME=$(basename "$0")
+
+# Check if launched from mango-menu
+if [ ! -t 1 ]; then
+    foot --app-id "$SCRIPT_NAME" --title "$SCRIPT_NAME" sh -c "$SCRIPT_NAME" &
+    exit 0
+fi
+
+# Line 1 of output = key pressed (empty for enter), rest = selections
+OUT=$(fd . "$PWD" -e png -e gif -e jpg -e bmp -e tiff \
+    | fzf -m --expect=alt-enter \
+        --preview='chafa -c full -s 50 --label on {}' \
+        --header='>>> Enter: open file | Alt+Enter: open file location <<<' \
+     ) || exit 0
+
+KEY=$(printf '%s\n' "$OUT" | sed -n 1p)
+IMGS=$(printf '%s\n' "$OUT" | sed 1d)
+[ -n "$IMGS" ] || exit 0
+
+set -f
+OLDIFS=$IFS
+IFS='
+'
+set -- $IMGS
+IFS=$OLDIFS
+set +f
+
+CLIENT=$(mmsg get focusing-client | jq -r '.id')
+
+case $KEY in
+    alt-enter)
+        setsid -f foot yazi "$1" >/dev/null 2>&1
+        ;;
+    *)
+        if [ "$#" -gt 1 ]; then
+            setsid -f swayimg -g "$@" >/dev/null 2>&1
+        else
+            setsid -f swayimg "$@" >/dev/null 2>&1
+        fi
+        ;;
+esac
+
+mmsg dispatch killclient client,"$CLIENT"
+

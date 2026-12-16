@@ -1,0 +1,10 @@
+#!/bin/sh
+# fuzzel-based askpass helper for sudo
+# Usage:
+#   export SUDO_ASKPASS="$HOME/scripts/bin/sudo-askpass"
+#   sudo -A <cmd>
+
+# sudo passes its prompt as argv[1]; fall back to env var, then default.
+PROMPT="${1:-${SUDO_ASKPASS_PROMPT:-Password: }}"
+
+exec fuzzel --dmenu --password --prompt-only "$PROMPT" --width 60

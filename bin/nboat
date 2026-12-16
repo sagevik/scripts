@@ -1,0 +1,9 @@
+#!/bin/sh
+command -v newsboat >/dev/null || { notify-send "Newsboat" "Not installed (arch-setup-apps cli-extras)"; exit 0; }
+if pgrep -x newsboat > /dev/null; then
+    notify-send "Newsboat" "Already running"
+    exit 0
+fi
+
+foot -a "newsboat" -T "newsboat" -e newsboat &
+

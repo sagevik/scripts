@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=ChatGPT
+Exec=@DIR@/chatgpt.sh
+Icon=@DIR@/chatgpt.svg

@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+
+font="Hack:style=Bold:size=16"
+
+menu() {
+    fuzzel --dmenu --lines 5 --font "$font" "$@"
+}
+
+set -euo pipefail
+
+CONF="$HOME/.config/pipewire/pipewire.conf.d/99-quantum.conf"
+
+sel=$(printf '%s\n' 64 128 256 512 1024 | menu --prompt "Quantum: ") || exit 0
+[ -n "$sel" ] || exit 0
+
+# Instant, live — overrides negotiated quantum for the running graph.
+pw-metadata -n settings 0 clock.force-quantum "$sel" >/dev/null
+
+# Optional: also persist across reboots (no restart needed for it to take effect).
+sed -i -E "s/(default\.clock\.(min-|max-)?quantum[[:space:]]*=[[:space:]]*)[0-9]+/\1${sel}/" "$CONF"
+
+notify-send -h string:x-canonical-private-synchronous:pw-quantum \
+    "Quantum forced" "clock.force-quantum = ${sel}"

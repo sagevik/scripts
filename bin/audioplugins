@@ -1,0 +1,49 @@
+#!/bin/sh
+
+SCRIPT_NAME=$(basename "$0")
+
+# Check if launched from mango-menu
+if [ ! -t 1 ]; then
+    foot --app-id "$SCRIPT_NAME" --title "$SCRIPT_NAME" sh -c "$SCRIPT_NAME" &
+    exit 0
+fi
+
+echo -e "\nManually added plugins:"
+echo -e "\n-- ~/.vst3 --"
+if [ -d ~/.vst3 ]; then
+    ls -1 ~/.vst3
+else
+    echo "No vst3 plugins installed in ~/.vst3"
+fi
+
+echo -e "\n-- ~/.vst --"
+if [ -d ~/.vst ]; then
+    ls -1 ~/.vst
+else
+    echo "No vst plugins installed in ~/.vst"
+fi
+
+echo -e "\n-- ~/.lv2 --"
+if [ -d ~/.lv2 ]; then
+    ls -1 ~/.lv2
+else
+    echo "No lv2 plugins installed in ~/.lv2"
+fi
+
+echo -e "\n-- ~/.clap --"
+if [ -d ~/.clap ]; then
+    ls -1 ~/.clap
+else
+    echo "No clap plugins installed in ~/.clap"
+fi
+
+
+echo -e "\n-- Installed via package manager --"
+echo -e "\n-- lv2 --"
+pacman -Qe | grep lv2
+echo -e "\n-- vst --"
+pacman -Qe | grep vst
+echo -e "\n-- clap --"
+pacman -Qe | grep clap
+
+read -r wait_for_user

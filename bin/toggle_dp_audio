@@ -1,0 +1,53 @@
+#!/bin/sh
+
+font="Hack:style=Bold:size=20"
+
+menu() {
+    fuzzel --dmenu --lines 5 --font "$font" "$@"
+}
+
+CONFIG_DIR="$HOME/.config/wireplumber/wireplumber.conf.d"
+CONFIG_FILE="$CONFIG_DIR/51-disable-display-audio.conf"
+DISABLED_FILE="$CONFIG_FILE.disabled"
+
+toggle() {
+    if [ -f "$CONFIG_FILE" ]; then
+        mv "$CONFIG_FILE" "$DISABLED_FILE"
+        echo "Display audio ENABLED (config removed)"
+    else
+        mv "$DISABLED_FILE" "$CONFIG_FILE"
+        echo "Display audio DISABLED (config restored)"
+    fi
+    systemctl --user restart wireplumber
+}
+
+option=$(echo -e "toggle\non\noff\nstatus" | menu --lines 4 --prompt "DP audio: ")
+[ -z "$option" ] && exit 0
+
+case "$option" in
+    on)
+        if [ -f "$DISABLED_FILE" ]; then
+            notify-send "Already ON"
+            exit 0
+        fi
+        [ -f "$CONFIG_FILE" ] && mv "$CONFIG_FILE" "$DISABLED_FILE"
+        systemctl --user restart wireplumber
+        notify-send "Display audio enabled"
+        ;;
+    off)
+        if [ -f "$CONFIG_FILE" ]; then
+            notify-send "Already OFF"
+            exit 0
+        fi
+        [ -f "$DISABLED_FILE" ] && mv "$DISABLED_FILE" "$CONFIG_FILE"
+        systemctl --user restart wireplumber
+        notify-send "Display audio disabled"
+        ;;
+    toggle) toggle ;;
+    status)
+        [ -f "$CONFIG_FILE" ] && notify-send "Display audio: OFF" || notify-send "Display audio: ON"
+        ;;
+    *)
+        echo "Usage: $0 {on|off|toggle|status}"
+        ;;
+esac

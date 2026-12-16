@@ -1,0 +1,46 @@
+#!/bin/sh
+
+font="Hack:style=Bold:size=20"
+
+menu() {
+    fuzzel --dmenu --lines 2 --font "$font" "$@"
+}
+
+is_url() {
+    case "$1" in
+        http://*|https://*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+LINK=$(wl-paste -n | tr -d '\n')
+if [ -z "$LINK" ]; then
+    exit 0
+fi
+
+if ! is_url "$LINK"; then
+    notify-send "Missing URL" "Clipboard item is not an URL"
+    exit 0
+fi
+
+# Choice only where the work browser exists (work machine).
+if command -v workbrowser >/dev/null 2>&1; then
+    OPTION=$(printf 'WorkBrowser\nPersonalBrowser\n' | menu --prompt "Select Browser:")
+else
+    OPTION="PersonalBrowser"
+fi
+
+case $OPTION in
+    "WorkBrowser")
+        workbrowser --app="$LINK" &
+        # chromium --app="$LINK" --vmclass=Appified --class=Appified --name=Appified &
+        ;;
+    "PersonalBrowser")
+        chromium --user-data-dir="$XDG_DATA_HOME/chromium-webapps" \
+                 --profile-directory="appify" \
+                 --app="$LINK"
+        ;;
+    *)
+        exit 0
+        ;;
+esac

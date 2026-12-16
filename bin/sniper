@@ -1,0 +1,54 @@
+#!/bin/sh
+
+# Check if launched from mango-menu
+if [[ ! -t 1 ]]; then
+    foot --app-id "sniper" --title "sniper" sh -c sniper &
+    exit 0
+fi
+
+# Get list of running user processes (name and PID)
+process_list=$(ps -e --no-headers -o pid,comm \
+    | awk '{printf "%-30s %s\n", $2, $1}' \
+    | sort -f)
+
+# Present process list in fzf with multi-select
+selection=$(printf '%s\n' "$process_list" \
+    | fzf --multi \
+          --prompt="Kill process(es): " \
+          --header="TAB to select multiple, ENTER to confirm, ESC to exit" \
+          --layout=reverse)
+
+# Exit if nothing selected or user pressed Escape
+[ -z "$selection" ] && exit 0
+
+# Build a summary of selected processes for the confirmation prompt
+count=$(printf '%s\n' "$selection" | wc -l)
+if [ "$count" -eq 1 ]; then
+    proc_name=$(printf '%s' "$selection" | awk '{print $1}')
+    confirm_prompt="Kill '$proc_name' (and its process group)? (yes/no): "
+else
+    confirm_prompt="Kill $count selected process groups? (yes/no): "
+fi
+
+# Confirmation dialog
+confirm=$(printf 'no\nyes' \
+    | fzf --prompt="$confirm_prompt" \
+          --layout=reverse \
+          --height=5)
+
+# Exit if nothing selected or user pressed Escape
+[ -z "$confirm" ] && exit 0
+[ "$confirm" = "no" ] && exit 0
+
+# Hide window on scratchpad while doing the killing
+mmsg -d minimized
+
+# Kill each selected process group
+printf '%s\n' "$selection" | while IFS= read -r line; do
+    proc_name=$(printf '%s' "$line" | awk '{print $1}')
+    proc_pid=$(printf '%s' "$line" | awk '{print $2}')
+    proc_pgid=$(ps -o pgid= -p "$proc_pid" | tr -d ' ')
+
+    kill -9 -- "-$proc_pgid" 2>/dev/null
+    notify-send "sniper" "Killed $proc_name (PGID $proc_pgid)"
+done

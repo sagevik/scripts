@@ -1,0 +1,15 @@
+#!/bin/sh
+
+SCRIPT_NAME=$(basename "$0")
+# Check if launched from mango-menu
+if [ ! -t 1 ]; then
+    foot --app-id "$SCRIPT_NAME" --title "$SCRIPT_NAME" sh -c "$SCRIPT_NAME" &
+    exit 0
+fi
+
+EBOOK="$(fd . "$HOME/Documents/Calibre Library/" -e epub | fzf --with-nth -1 -d /)"
+if [ -z "$EBOOK" ]; then
+    exit 0
+else
+    zathura --fork "$EBOOK" && kill -9 $PPID
+fi

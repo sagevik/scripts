@@ -1,0 +1,89 @@
+#!/bin/bash
+
+SCRIPT_NAME=$(basename "$0")
+SCRIPT_PATH=$(readlink -f "$0")
+
+if [ ! -t 1 ]; then
+    foot --app-id "$SCRIPT_NAME" --title "$SCRIPT_NAME" "$SCRIPT_PATH" &
+    exit 0
+fi
+
+TEXT_EXTENSIONS="txt md sh py js ts json yaml yml toml c cpp java go rs vim zsh"
+
+# extension (lowercase) -> command. File path is appended as the last argument.
+# Command is word-split, so no quoted args with spaces (use a wrapper script for that).
+declare -A OPENERS=(
+    [pcraft]="photocraft"
+    [vectorcraft]="vectorcraft"
+)
+
+# Prints lowercase extension, or nothing. ".bashrc" -> "", "a.tar.GZ" -> "gz".
+get_ext() {
+    local base=${1##*/}
+    [[ $base == ?*.* ]] || return 0
+    local ext=${base##*.}
+    printf '%s' "${ext,,}"
+}
+
+is_text() {
+    local ext
+    ext=$(get_ext "$1")
+    [[ -n $ext && " $TEXT_EXTENSIONS " == *" $ext "* ]] && return 0
+    file --mime-type -b -- "$1" | grep -q '^text/'
+}
+
+# NUL-delimited end to end: survives newlines, spaces, globs in filenames.
+# With --expect, element 0 is the pressed key (empty for enter).
+mapfile -d '' -t out < <(
+    fd . "$HOME" --type f --print0 \
+        | fzf --read0 --print0 -m --expect=alt-enter \
+        --prompt='Open file > ' \
+        --header='>>> Enter: open file | Alt+Enter: open file location <<<'
+)
+
+(( ${#out[@]} > 1 )) || exit 0
+
+key=${out[0]}
+files=("${out[@]:1}")
+
+if [[ $key == alt-enter ]]; then
+    [[ -e ${files[0]} ]] || { printf 'missing: %s\n' "${files[0]}" >&2; exit 1; }
+    setsid -f foot yazi "${files[0]}" >/dev/null 2>&1
+    exit 0
+fi
+
+declare -a text_files=() other_files=()
+for f in "${files[@]}"; do
+    [[ -f $f ]] || { printf 'skipping missing: %s\n' "$f" >&2; continue; }
+
+    ext=$(get_ext "$f")
+    opener=
+    [[ -n $ext ]] && opener=${OPENERS[$ext]-}
+
+    if [[ -n $opener ]]; then
+        read -ra cmd <<< "$opener"
+        if command -v -- "${cmd[0]}" >/dev/null 2>&1; then
+            setsid -f "${cmd[@]}" "$f" </dev/null >/dev/null 2>&1
+            continue
+        fi
+        printf 'opener not found: %s (falling back)\n' "${cmd[0]}" >&2
+    fi
+
+    if is_text "$f"; then
+        text_files+=("$f")
+    else
+        other_files+=("$f")
+    fi
+done
+
+if (( ${#text_files[@]} == 1 )); then
+    setsid -f foot --app-id nvim --title nvim \
+        nvim -- "${text_files[@]}" >/dev/null 2>&1
+elif (( ${#text_files[@]} > 1 )); then
+    setsid -f foot --app-id nvim --title nvim \
+        nvim -p -- "${text_files[@]}" >/dev/null 2>&1
+fi
+
+for f in "${other_files[@]}"; do
+    setsid -f xdg-open "$f" </dev/null >/dev/null 2>&1
+done

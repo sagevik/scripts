@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# bt-battery: pick a connected BT device in mango-menu, notify battery + icon
+set -euo pipefail
+
+font="Hack:style=Bold:size=20"
+
+menu() {
+    fuzzel --dmenu --lines 5 --font "$font" "$@"
+}
+
+notify() { notify-send -a "bluetooth" "$@"; }
+
+connected=$(bluetoothctl devices Connected 2>/dev/null || true)
+[[ -n $connected ]] || { notify -i bluetooth-disabled "Bluetooth" "No connected devices"; exit 0; }
+
+# "Device <MAC> <NAME...>" -> "NAME\tMAC" (names may contain spaces)
+list=$(awk '$1=="Device"{mac=$2; $1=""; $2=""; sub(/^[ \t]+/,""); print $0 "\t" mac}' <<<"$connected")
+
+name=$(cut -f1 <<<"$list" | menu --prompt "Battery: ") || exit 0   # ESC -> non-zero
+[[ -n $name ]] || exit 0
+
+mac=$(awk -F'\t' -v n="$name" '$1==n{print $2; exit}' <<<"$list")
+[[ -n $mac ]] || { notify -i dialog-error "Bluetooth" "No MAC for $name"; exit 1; }
+
+info=$(bluetoothctl info "$mac" 2>/dev/null || true)
+icon=$(awk '$1=="Icon:"{print $2; exit}' <<<"$info")
+pct=$(awk -F'[()]' '/Battery Percentage/{print $2; exit}' <<<"$info")
+
+# Fallback: UPower exposes some devices BlueZ does not report on
+if [[ -z $pct ]]; then
+  updev=$(upower -e 2>/dev/null | grep -i "${mac//:/_}" | head -n1 || true)
+  [[ -n $updev ]] && pct=$(upower -i "$updev" | awk '/percentage:/{gsub(/%/,"",$2); print int($2); exit}')
+fi
+
+: "${icon:=bluetooth}"
+
+if [[ -z $pct ]]; then
+  notify -i "$icon" "$name" "Battery: unavailable"
+  exit 0
+fi
+
+urgency=normal
+(( pct <= 20 )) && urgency=critical
+
+notify -u "$urgency" -i "$icon" -h "int:value:$pct" "$name" "Battery: ${pct}%"

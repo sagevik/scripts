@@ -1,0 +1,9 @@
+#!/bin/sh
+# reminder            -> open the centred UI
+# reminder 20m tea    -> arm directly, no UI
+if [ $# -eq 0 ]; then
+    exec qs -c bar ipc call reminder open
+fi
+spec=$1
+shift
+exec qs -c bar ipc call reminder set "$spec" "$*"

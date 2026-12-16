@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Edit configs via fzf, launchable from terminal or mango-menu
+
+SCRIPT_NAME=$(basename "$0")
+
+restart_audio() {
+    if systemctl --user restart pipewire pipewire-pulse wireplumber; then
+        notify-send "Audio" "pipewire + wireplumber restarted"
+    else
+        notify-send -u critical "Audio" "restart failed, check: journalctl --user -u wireplumber"
+    fi
+}
+
+# Launched without a terminal: re-exec inside foot
+if [[ ! -t 1 ]]; then
+    foot --app-id "$SCRIPT_NAME" --title "$SCRIPT_NAME" "$(realpath "$0")" &
+    exit 0
+fi
+
+declare -A configs=(
+    ["bat"]="$HOME/.config/bat/config"
+    ["foot"]="$HOME/.config/foot/foot.ini"
+    ["fuzzel"]="$HOME/.config/fuzzel/fuzzel.ini"
+    ["kanshi"]="$HOME/.config/kanshi/config"
+    ["hypr"]="$HOME/.config/hypr"
+    ["mango"]="$HOME/.config/mango/"
+    ["marks"]="$HOME/.config/marks/config"
+    ["mimelist"]="$HOME/.config/mimeapps.list"
+    ["mpv"]="$HOME/.config/mpv/mpv.conf"
+    ["nvim"]="$HOME/.config/nvim/"
+    ["pipewire"]="$HOME/.config/pipewire/pipewire.conf.d/"
+    ["quickshell"]="$HOME/.config/quickshell/bar/"
+    ["satty"]="$HOME/.config/satty"
+    ["ssh"]="$HOME/.ssh/config"
+    ["swayimg"]="$HOME/.config/swayimg"
+    ["tmux"]="$HOME/.config/tmux/tmux.conf"
+    ["wireplumber"]="$HOME/.config/wireplumber/wireplumber.conf.d/"
+    ["yazi"]="$HOME/.config/yazi"
+    ["zathura"]="$HOME/.config/zathura/zathurarc"
+    ["zsh"]="$HOME/.config/zsh/"
+)
+
+# Post-edit hooks, only run if something was actually modified
+post_edit() {
+    case "$1" in
+        pipewire|wireplumber) restart_audio ;;
+    esac
+}
+
+die() {
+    notify-send -u critical "$SCRIPT_NAME" "$1"
+    printf '%s\n' "$1" >&2
+    exit 1
+}
+
+run_menu() {
+    trap 'exit 0' INT TERM
+    local menu path dir target stamp
+    menu="$(printf '%s\n' "${!configs[@]}" | sort | fzf --prompt="Edit config for: " \
+        --border=rounded --margin=3% --height 100% --reverse)" || exit 0
+    path="${configs[$menu]%/}"   # strip trailing slash for consistent handling
+    [[ -n "$path" ]] || exit 0
+
+    # Directory config: cwd = the dir, open it.
+    # File config: cwd = its parent dir, open the file (may not exist yet).
+    if [[ -d "$path" ]]; then
+        dir="$path"
+        target="."
+    else
+        dir="$(dirname -- "$path")"
+        target="$(basename -- "$path")"
+    fi
+
+    [[ -d "$dir" ]] || die "Config dir does not exist: $dir"
+
+    stamp=$(mktemp) || exit 1
+    trap 'rm -f "$stamp"' EXIT
+
+    cd -- "$dir" || die "cd failed: $dir"
+    nvim -- "$target"
+
+    # Anything under $path newer than the stamp -> it was edited
+    if [[ -n "$(find "$path" -newer "$stamp" -type f -print -quit 2>/dev/null)" ]]; then
+        post_edit "$menu"
+    fi
+}
+
+run_menu
+

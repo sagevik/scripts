@@ -1,0 +1,297 @@
+#!/bin/sh
+# lwapp - run a URL as a standalone LibreWolf webapp with its own profile and Wayland app_id
+# usage: lwapp <name> <url> [extra librewolf args...]
+#
+# Links that open a new window are handed to the main LibreWolf instance
+# (default profile) via a bundled extension + native messaging host. Self-installing.
+# Opt out: LWAPP_HANDOFF=0, or per app: touch <profile>/no-handoff
+# Target:  LWAPP_TARGET_ARGS="-P main"  or  LWAPP_OPEN_CMD=xdg-open
+set -eu
+
+SCRIPT_NAME=${0##*/}
+USAGE="usage: $SCRIPT_NAME <name> <url> [librewolf args...]"
+HANDOFF_VER=1   # bump after editing the embedded extension/host to force regeneration
+
+# stdout not a terminal => launched from fuzzel/wmenu/.desktop: report via notifications
+if [ -t 1 ]; then interactive=1; else interactive=0; fi
+
+# notify <low|normal|critical> <message>
+notify() {
+  if [ "$interactive" -eq 0 ] && command -v notify-send >/dev/null 2>&1; then
+    notify-send -a "$SCRIPT_NAME" -u "$1" "$SCRIPT_NAME" "$2" || printf '%s: %s\n' "$SCRIPT_NAME" "$2" >&2
+  else
+    printf '%s: %s\n' "$SCRIPT_NAME" "$2" >&2
+  fi
+}
+die()  { notify critical "$1"; exit "${2:-1}"; }
+warn() { notify normal "$1"; }
+
+[ $# -ge 2 ] || die "missing arguments
+$USAGE" 2
+name=$1 url=$2; shift 2
+
+case $name in
+  ''|*[!A-Za-z0-9._-]*) die "invalid name '$name' (allowed: A-Z a-z 0-9 . _ -)" 2 ;;
+esac
+case $url in
+  http://*|https://*) ;;
+  *) die "invalid URL '$url' (must start with http:// or https://)" 2 ;;
+esac
+
+lw=${LIBREWOLF_BIN:-$(command -v librewolf || echo /usr/lib/librewolf/librewolf)}
+[ -x "$lw" ] || die "librewolf binary not found: $lw (set LIBREWOLF_BIN)"
+export LIBREWOLF_BIN="$lw"   # read by the handoff host
+
+base="${XDG_CONFIG_HOME:-$HOME/.config}/librewolf-webapps"
+prof="${XDG_DATA_HOME:-$HOME/.local/share}/librewolf-webapps/$name"
+hd="$base/handoff"
+
+# --- shared defaults: written once, edit freely afterwards ---------------------
+mkdir -p "$base" || die "cannot create $base"
+
+[ -f "$base/user.js" ] || cat > "$base/user.js" <<'EOF'
+// --- Webapp chrome (same as the Firefox version) ---
+user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);
+user_pref("browser.tabs.inTitlebar", 0);
+user_pref("browser.link.open_newwindow", 2);
+user_pref("browser.toolbars.bookmarks.visibility", "never");
+user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("browser.tabs.warnOnClose", false);
+user_pref("browser.aboutConfig.showWarning", false);
+
+// --- Undo LibreWolf defaults that break webapps ---
+// RFP: real timezone, dark mode, normal window size, Alt-key events
+user_pref("privacy.resistFingerprinting", false);
+user_pref("privacy.resistFingerprinting.letterboxing", false);
+// Stay logged in: disable shutdown sanitizing (legacy + v2 pref names)
+user_pref("privacy.sanitize.sanitizeOnShutdown", false);
+user_pref("privacy.clearOnShutdown.cookies", false);
+user_pref("privacy.clearOnShutdown.history", false);
+user_pref("privacy.clearOnShutdown_v2.cookiesAndStorage", false);
+user_pref("privacy.clearOnShutdown_v2.historyFormDataAndDownloads", false);
+// WebGL: needed by Figma, maps, some dashboards
+user_pref("webgl.disabled", false);
+
+// --- Optional, enable per app in user-overrides.js ---
+// user_pref("media.eme.enabled", true);                 // DRM (Spotify, Netflix)
+// user_pref("media.gmp-widevinecdm.enabled", true);
+// user_pref("signon.rememberSignons", true);            // password saving
+EOF
+
+[ -f "$base/base.css" ] || cat > "$base/base.css" <<'EOF'
+/* Hide all browser chrome: tabs, nav bar, bookmarks, titlebar, sidebar/vertical tabs */
+#navigator-toolbox,
+#sidebar-main,
+#sidebar-box,
+#sidebar-splitter {
+  visibility: collapse !important;
+}
+EOF
+
+# --- link handoff: generate extension, host and native manifests ---------------
+# Returns non-zero (and warns) if it can't; the webapp still launches without it.
+setup_handoff() {
+  if [ -f "$hd/.version" ] && [ "$(cat "$hd/.version")" = "$HANDOFF_VER" ]; then
+    return 0
+  fi
+  command -v python3 >/dev/null 2>&1 || { warn "python3 not found: link handoff disabled"; return 1; }
+
+  mkdir -p "$hd/src" || return 1
+
+  cat > "$hd/src/manifest.json" <<'EOF'
+{
+  "manifest_version": 2,
+  "name": "lwapp handoff",
+  "version": "1.0",
+  "description": "Send links that open a new window from a webapp profile to the main LibreWolf instance.",
+  "browser_specific_settings": {
+    "gecko": { "id": "lwapp-handoff@local", "strict_min_version": "115.0" }
+  },
+  "permissions": ["webNavigation", "nativeMessaging", "tabs"],
+  "background": { "scripts": ["background.js"] }
+}
+EOF
+
+  cat > "$hd/src/background.js" <<'EOF'
+// Links that open a new tab/window are handed to the main LibreWolf instance via
+// the native host, and the webapp window is closed. Same-site targets (OAuth
+// popups, app-internal windows) stay in the webapp. Same-tab navigation untouched.
+const HOST = "lwapp_handoff";
+
+// Always keep inside the webapp (regex on full URL).
+const KEEP_INTERNAL = [
+  /^https:\/\/accounts\.google\.com\//,
+  /^https:\/\/login\.microsoftonline\.com\//,
+];
+
+const pending = new Map(); // tabId -> sourceTabId for targets starting as about:blank
+const isHttp = (u) => /^https?:\/\//.test(u || "");
+
+// Crude registrable-domain approximation (wrong for co.uk etc.).
+function site(u) {
+  try { return new URL(u).hostname.split(".").slice(-2).join("."); } catch { return null; }
+}
+
+async function handOff(tabId, sourceTabId, url) {
+  if (KEEP_INTERNAL.some((re) => re.test(url))) return;
+  try {
+    const src = await browser.tabs.get(sourceTabId);
+    if (src.url && site(src.url) === site(url)) return;
+  } catch { /* source gone: treat as external */ }
+  try {
+    await browser.runtime.sendNativeMessage(HOST, { url });
+    await browser.tabs.remove(tabId);
+  } catch (e) {
+    console.error("lwapp handoff failed, leaving tab open:", e);
+  }
+}
+
+browser.webNavigation.onCreatedNavigationTarget.addListener((d) => {
+  if (isHttp(d.url)) handOff(d.tabId, d.sourceTabId, d.url);
+  else pending.set(d.tabId, d.sourceTabId);
+});
+
+browser.webNavigation.onBeforeNavigate.addListener((d) => {
+  if (d.frameId !== 0 || !pending.has(d.tabId) || !isHttp(d.url)) return;
+  const src = pending.get(d.tabId);
+  pending.delete(d.tabId);
+  handOff(d.tabId, src, d.url);
+});
+
+browser.tabs.onRemoved.addListener((id) => pending.delete(id));
+EOF
+
+  cat > "$hd/lwapp_handoff.py" <<'EOF'
+#!/usr/bin/env python3
+"""Native messaging host: {"url": ...} -> open in the main LibreWolf instance.
+Env: LIBREWOLF_BIN, LWAPP_TARGET_ARGS (e.g. "-P main"), LWAPP_OPEN_CMD (e.g. "xdg-open")."""
+import json, os, shlex, struct, subprocess, sys
+
+
+def read_msg():
+    raw = sys.stdin.buffer.read(4)
+    if len(raw) < 4:
+        return None
+    (n,) = struct.unpack("=I", raw)
+    return json.loads(sys.stdin.buffer.read(n))
+
+
+def send_msg(obj):
+    data = json.dumps(obj).encode()
+    sys.stdout.buffer.write(struct.pack("=I", len(data)) + data)
+    sys.stdout.buffer.flush()
+
+
+def command(url):
+    if os.environ.get("LWAPP_OPEN_CMD"):
+        return shlex.split(os.environ["LWAPP_OPEN_CMD"]) + [url]
+    lw = os.environ.get("LIBREWOLF_BIN", "librewolf")
+    return [lw, *shlex.split(os.environ.get("LWAPP_TARGET_ARGS", "")), "--new-tab", url]
+
+
+def main():
+    msg = read_msg()
+    if not msg:
+        return
+    url = str(msg.get("url", ""))
+    if not url.startswith(("http://", "https://")):
+        send_msg({"ok": False, "error": "rejected scheme"})
+        return
+    # Drop the webapp instance's Mozilla runtime state.
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("MOZ_", "XRE_"))}
+    try:
+        # New session: a cold-started browser must outlive this host process.
+        subprocess.Popen(command(url), env=env, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    except OSError as e:
+        send_msg({"ok": False, "error": str(e)})
+        return
+    send_msg({"ok": True})
+
+
+if __name__ == "__main__":
+    main()
+EOF
+  chmod 755 "$hd/lwapp_handoff.py" || return 1
+
+  # XPI = zip with manifest.json at the root; build to temp then rename (atomic)
+  tmp="$hd/.xpi.$$"
+  if ! (cd "$hd/src" && python3 -m zipfile -c "$tmp" manifest.json background.js) \
+     || ! mv -f "$tmp" "$hd/lwapp-handoff.xpi"; then
+    rm -f "$tmp"; return 1
+  fi
+
+  # Native manifest: LibreWolf path + Firefox-compatible fallback
+  for d in "$HOME/.librewolf/native-messaging-hosts" "$HOME/.mozilla/native-messaging-hosts"; do
+    mkdir -p "$d" || return 1
+    cat > "$d/lwapp_handoff.json" <<EOF
+{
+  "name": "lwapp_handoff",
+  "description": "lwapp: open links in main LibreWolf",
+  "path": "$hd/lwapp_handoff.py",
+  "type": "stdio",
+  "allowed_extensions": ["lwapp-handoff@local"]
+}
+EOF
+  done
+
+  printf '%s\n' "$HANDOFF_VER" > "$hd/.version"
+  notify low "link handoff v$HANDOFF_VER installed"
+}
+
+handoff=0
+if [ "${LWAPP_HANDOFF:-1}" != 0 ]; then
+  if setup_handoff; then handoff=1; else warn "link handoff setup failed; continuing without it"; fi
+fi
+
+# --- per-profile setup: idempotent, repairs missing pieces of existing profiles --
+created=0
+[ -d "$prof" ] || created=1
+err=$(mkdir -p "$prof/chrome" 2>&1) || die "cannot create profile $prof: $err"
+if [ ! -e "$prof/chrome/base.css" ] && [ ! -L "$prof/chrome/base.css" ]; then
+  ln -s "$base/base.css" "$prof/chrome/base.css" || warn "cannot link base.css into $name"
+fi
+if [ ! -f "$prof/chrome/userChrome.css" ]; then
+  printf '@import url("base.css");\n\n/* %s overrides */\n' "$name" > "$prof/chrome/userChrome.css" \
+    || warn "cannot write userChrome.css for $name"
+fi
+if [ ! -f "$prof/user-overrides.js" ]; then
+  printf '// %s-specific prefs, appended after shared user.js (later wins)\n' "$name" > "$prof/user-overrides.js" \
+    || die "cannot create $prof/user-overrides.js"
+fi
+if [ "$created" -eq 1 ]; then notify low "created profile for '$name'"; fi
+if [ -f "$prof/no-handoff" ]; then handoff=0; fi
+
+# --- user.js: shared + handoff prefs + per-app overrides (later wins), every launch
+handoff_prefs() {
+  [ "$handoff" -eq 1 ] || return 0
+  cat <<'EOF'
+
+// --- lwapp link handoff (generated; disable with LWAPP_HANDOFF=0 or <profile>/no-handoff) ---
+user_pref("xpinstall.signatures.required", false);
+user_pref("extensions.autoDisableScopes", 0);
+user_pref("extensions.startupScanScopes", 1);
+
+EOF
+}
+# Build in a temp file and rename: also replaces a read-only user.js, and a failed
+# build never leaves a truncated one behind. stderr is captured for the notification.
+tmp="$prof/.user.js.$$"
+if ! err=$({ cat "$base/user.js" && handoff_prefs && cat "$prof/user-overrides.js"; } 2>&1 >"$tmp") \
+   || ! err=$(mv -f "$tmp" "$prof/user.js" 2>&1); then
+  rm -f "$tmp"
+  die "cannot write $prof/user.js: ${err:-unknown error}"
+fi
+
+# --- sync extension into profile (file name must equal the add-on ID) ----------
+dst="$prof/extensions/lwapp-handoff@local.xpi"
+if [ "$handoff" -eq 1 ]; then
+  mkdir -p "$prof/extensions"
+  cmp -s "$hd/lwapp-handoff.xpi" "$dst" 2>/dev/null \
+    || cp "$hd/lwapp-handoff.xpi" "$dst" || warn "cannot install handoff extension into $name"
+else
+  rm -f "$dst"
+fi
+
+exec "$lw" --profile "$prof" --name "$name" "$@" "$url"

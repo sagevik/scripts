@@ -1,0 +1,31 @@
+#!/bin/sh
+
+SCRIPT_NAME=$(basename "$0")
+# Check if launched from mango-menu
+if [ ! -t 1 ]; then
+    foot --app-id "$SCRIPT_NAME" --title "$SCRIPT_NAME" sh -c "$SCRIPT_NAME" &
+    exit 0
+fi
+
+NOTES_DIR=${NOTES_DIR:-$HOME/Documents/notes}
+NOTES_DIR_PERSONAL=${NOTES_DIR_PERSONAL:-}
+
+if tmux has-session -t notes 2>/dev/null; then
+    tmux attach -t notes
+else
+    # Two windows (work + personal) when a separate personal notes dir is set
+    # (NOTES_DIR_PERSONAL in .zprofile), else one.
+    if [ -z "$NOTES_DIR_PERSONAL" ] || [ "$NOTES_DIR_PERSONAL" = "$NOTES_DIR" ]; then
+        tmux new-session -s notes -d -n "notes" \; \
+            send-keys -t notes:notes "cd $NOTES_DIR && nvim Notes.md" Enter \; \
+            select-window -t notes:notes \; \
+            attach-session -t notes
+    else
+        tmux new-session -s notes -d -n "work" \; \
+            send-keys -t notes:work "cd $NOTES_DIR && nvim Notes.md" Enter \; \
+            new-window -t notes -n "personal" \; \
+            send-keys -t notes:personal "cd $NOTES_DIR_PERSONAL && nvim Notes.md" Enter \; \
+            select-window -t notes:work \; \
+            attach-session -t notes
+    fi
+fi

@@ -1,0 +1,13 @@
+#!/bin/sh
+
+SCRIPT_NAME=$(basename "$0")
+
+cmd="nmtui"
+
+# Check if launched from mango-menu
+if [ ! -t 1 ]; then
+    foot --app-id "$cmd" --title "$cmd" "$0" "$@"
+    exit 0
+fi
+
+exec "$cmd" "$@"

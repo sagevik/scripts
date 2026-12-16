@@ -1,0 +1,9 @@
+#!/bin/bash
+
+case "$1" in
+  s)  date +%y-%m-%d ;;               # 25-06-04
+  l)  date +%Y-%m-%d ;;               # 2025-06-04
+  t)  date +%H:%M:%S ;;               # 14:23:01
+  dt) date +"%Y-%m-%d %H:%M:%S" ;;    # 2025-06-04 14:23:01
+  *)  date +%Y-%m-%d ;;               # default
+esac

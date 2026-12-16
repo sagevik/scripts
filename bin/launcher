@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+
+SCRIPT_NAME=$(basename "$0")
+
+# Check if launched from mango-menu
+# if [ ! -t 1 ]; then
+#     foot --app-id "$SCRIPT_NAME" --title "$SCRIPT_NAME" sh -c "$SCRIPT_NAME" &
+#     exit 0
+# fi
+#
+# DIR1="/usr/bin/"
+# DIR2="/bin/"
+# DIR3="/usr/local/bin/"
+# DIR4="$HOME/.local/bin/"
+#
+# menu="$(ls "$DIR1" "$DIR2" "$DIR3" "$DIR4" | cut -d / -f 3 | sort | uniq | fzf --prompt="Run > " \
+#     --border=rounded \
+#     --margin=5% \
+#     --height 100% \
+#     --reverse \
+#     # --header="                    PROGRAMS " \
+#     # --info=hidden \
+#     # --header-first
+# # --color='fg:104,fg+:255,pointer:12,hl:255,hl+:12,header:12,prompt:255' \
+# )" 
+#
+# setsid -f "$menu"
+#
+
+set -u
+name=${0##*/}
+
+# Not on a tty: open a terminal and re-run this script inside it.
+# footclient talks to a running `foot --server` and starts in a few ms. Falls back to cold foot.
+if [[ ! -t 1 ]]; then
+    footclient --no-wait --client-environment --app-id "$name" --title "$name" "$0" 2>/dev/null \
+        || foot --app-id "$name" --title "$name" "$0" &
+    exit 0
+fi
+
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/$name.list
+IFS=: read -ra dirs <<< "$PATH"
+
+# Rebuild only if a PATH directory changed after the cache was written.
+# [[ dir -nt missing_file ]] is true, so a missing cache also triggers a rebuild.
+for d in "${dirs[@]}"; do
+    if [[ -n $d && -d $d && $d -nt $cache ]]; then
+        mkdir -p "${cache%/*}"
+        find -L "${dirs[@]}" -mindepth 1 -maxdepth 1 -type f -executable -printf '%f\n' 2>/dev/null \
+            | sort -u > "$cache.tmp" && mv -f "$cache.tmp" "$cache"
+        break
+    fi
+done
+
+cmd=$(fzf --prompt='Run > ' --border=rounded --margin=5% --reverse < "$cache") || exit 0
+[[ -n $cmd ]] || exit 0
+
+setsid -f "$cmd" </dev/null >/dev/null 2>&1

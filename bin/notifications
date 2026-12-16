@@ -1,0 +1,65 @@
+#!/bin/sh
+# mango-menu notification menu for the quickshell bar.
+# DND and center entries offer the opposite of the current state and
+# set it explicitly (setDnd / showCenter / hideCenter, not the toggles:
+# no race if the state changed while the menu was open).
+
+# Reset keymode on every exit path: Esc in mango-menu, a selection, errors
+# (bar not running, failed ipc) and signals. Installed before entering
+# the keymode so there is no window where we can exit without reset.
+trap 'mmsg dispatch setkeymode,default' EXIT
+# POSIX sh/dash: EXIT trap does not run on a signal unless it exits.
+trap 'exit 1' INT TERM HUP
+
+mmsg dispatch setkeymode,NOTIFICATIONS
+
+ipc() { qs -c bar ipc call notifs "$@"; }
+
+dnd=$(ipc isDnd 2>/dev/null) || {
+    echo "bar not running" >&2
+    exit 1
+}
+center=$(ipc isCenterOpen 2>/dev/null) || exit 1
+
+if [ "$dnd" = "true" ]; then
+    dnd_entry="Turn off DND"
+    dnd_target=false
+else
+    dnd_entry="Turn on DND"
+    dnd_target=true
+fi
+
+if [ "$center" = "true" ]; then
+    center_entry="Hide Notification Center"
+    center_cmd=hideCenter
+else
+    center_entry="Show Notification Center"
+    center_cmd=showCenter
+fi
+
+clear_entry="Clear Notifications"
+
+font="Hack Bold 20"
+# Esc -> mango-menu exits non-zero with no output -> exit (trap resets keymode).
+choice=$(printf '%s\n' "$dnd_entry" "$center_entry" "$clear_entry" \
+    | fuzzel --dmenu --width 25 --lines 3 --font "Hack:style=Bold:size=16" --prompt "Notifications: " --only-match) || exit 0
+
+# Exact match only; anything typed freehand falls through to exit 0.
+case $choice in
+    "$dnd_entry")
+        ipc setDnd "$dnd_target" || exit 1
+        # OSD feedback
+        ipc showDnd
+        ;;
+    "$center_entry")
+        ipc "$center_cmd" || exit 1
+        ;;
+    "$clear_entry")
+        ipc clear || exit 1
+        if [ "$(ipc isCenterOpen 2>/dev/null)" = "true" ]; then
+            sleep 2
+            ipc hideCenter
+        fi
+        ;;
+esac
+# Keymode reset happens in the EXIT trap.

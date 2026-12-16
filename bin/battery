@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Battery menu: TLP charge thresholds (temporary until reboot; the defaults
+# 60/80 are in /etc/tlp.d from the installer), full charge once, status.
+
+if [[ ! -d /sys/class/power_supply/BAT0 ]]; then
+    notify-send "Battery" "No battery found"
+    exit 0
+fi
+
+flag="${1:-}"
+
+menu() {
+    fuzzel --dmenu --lines 5 "$@"
+}
+
+set -euo pipefail
+
+check_battery() {
+    # Check battery capacity and charge status
+    BATTERY_CAPACITY=$(cat /sys/class/power_supply/BAT0/capacity)
+    BATTERY_CHARGE_STATUS=$(cat /sys/class/power_supply/BAT0/status)
+
+    batstat=""
+
+    BAT=""
+
+    if [ "$BATTERY_CHARGE_STATUS" = "Charging" ]; then
+        BAT="󰂄"
+    else
+        if [ "$BATTERY_CAPACITY" -ge 90 ]; then
+            BAT="󰂂"
+        elif [ "$BATTERY_CAPACITY" -ge 80 ]; then
+            BAT="󰂁"
+        elif [ "$BATTERY_CAPACITY" -ge 70 ]; then
+            BAT="󰂀"
+        elif [ "$BATTERY_CAPACITY" -ge 60 ]; then
+            BAT="󰁿"
+        elif [ "$BATTERY_CAPACITY" -ge 50 ]; then
+            BAT="󰁾"
+        elif [ "$BATTERY_CAPACITY" -ge 40 ]; then
+            BAT="󰁽"
+        elif [ "$BATTERY_CAPACITY" -ge 30 ]; then
+            BAT="󰁼"
+        elif [ "$BATTERY_CAPACITY" -ge 20 ]; then
+            BAT="󰁻"
+        elif [ "$BATTERY_CAPACITY" -ge 10 ]; then
+            BAT="󰁺"
+        else
+            notify-send --urgency=critical " Battery critical" "Charge your computer"
+            BAT="󰂎"
+        fi
+    fi
+
+    printf "$BAT $BATTERY_CAPACITY%%\n"
+}
+
+run_tlp() {
+    # Run tlp, capturing stdout+stderr. On failure, notify and return 1.
+    if ! tlp_output=$(sudo -A tlp "$@" 2>&1); then
+        notify-send --urgency=critical "󰁻 Battery error" "$tlp_output"
+        return 1
+    fi
+    return 0
+}
+
+main_menu() {
+    option=$(echo -e "setcharge\nfullcharge\nchargeonce\nstatus" | menu --lines 4 --prompt "Battery: ")
+    case "$option" in
+        "setcharge")
+            start_thresh=$(menu --lines 0 --prompt "Start threshold: " </dev/null) || return 0
+            end_thresh=$(menu --lines 0 --prompt "Stop threshold: " </dev/null) || return 0
+            [[ $start_thresh =~ ^[0-9]+$ && $end_thresh =~ ^[0-9]+$ ]] || { notify-send "Battery" "Thresholds must be numbers"; return 0; }
+            if run_tlp setcharge "$start_thresh" "$end_thresh"; then
+                notify-send "Battery" "thresholds set: $start_thresh–$end_thresh"
+            fi
+            ;;
+        "fullcharge")
+            if run_tlp fullcharge; then
+                notify-send "Battery" "will charge to 100%"
+            fi
+            ;;
+        "chargeonce")
+            if run_tlp chargeonce; then
+                threshold=$(cat /sys/class/power_supply/BAT0/charge_control_end_threshold)
+                notify-send "Battery" "will charge to $threshold%"
+            fi
+            ;;
+        "status")
+            check_battery
+            notify-send "Battery" "is at $BATTERY_CAPACITY% and is $BATTERY_CHARGE_STATUS"
+            ;;
+    esac
+}
+
+adjust_battery_settings() {
+    export SUDO_ASKPASS="$HOME/scripts/bin/sudo-askpass"
+    main_menu
+}
+
+if [ "$flag" = "--notify" ]; then
+    check_battery
+    notify-send "$BAT" "Battery at: $BATTERY_CAPACITY"
+else
+    adjust_battery_settings
+fi
+
+

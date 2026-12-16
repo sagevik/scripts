@@ -1,0 +1,10 @@
+#!/bin/sh
+tmp=$(mktemp -t yazi-cwd.XXXXXX) || exit 1
+trap 'rm -f "$tmp"' EXIT
+
+yazi --cwd-file="$tmp" "$@"
+
+cwd=$(cat "$tmp" 2>/dev/null)
+[ -n "$cwd" ] && [ -d "$cwd" ] && cd "$cwd"
+rm -f "$tmp"
+exec "${SHELL:-/bin/sh}"
