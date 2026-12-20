@@ -29,7 +29,7 @@ list_cams() {
     done
 }
 
-command -v v4l2-ctl >/dev/null || { notify-send "Webcam" "v4l2-ctl missing (arch-setup-apps media-tools)"; exit 0; }
+command -v v4l2-ctl >/dev/null || { notify-send "Webcam" "v4l2-ctl missing (arch-setup-apps media)"; exit 0; }
 CAMS=$(list_cams)
 [ -n "$CAMS" ] || { echo "No usable cameras found" >&2; exit 1; }
 
